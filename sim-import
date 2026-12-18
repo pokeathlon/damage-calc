@@ -13,8 +13,11 @@ const CLIENT_SCRIPTS = [
 	'data/pokedex.js', 'data/items.js', 'js/battle-dex-data.js', 'js/battle-dex.js', 'js/battle-dex-search.js', 'js/battle-tooltips.js',
 ];
 const outDir = path.resolve('dist/sim-data');
+const dexDir = process.argv[4] && path.resolve(process.argv[4]);
 const esbuild = require(path.resolve(psDir, 'node_modules/esbuild'));
-const {Dex} = require(path.resolve(psDir, 'dist/sim/dex'));
+const {Dex, toID} = require(path.resolve(psDir, 'dist/sim/dex'));
+if (dexDir) global.Config = {dexdatapath: path.join(dexDir, 'dex-data')};
+const {buildDex, buildFormat} = dexDir ? require(path.resolve(psDir, 'dist/sim/dex-custom')) : {};
 const {TeamValidator} = require(path.resolve(psDir, 'dist/sim/team-validator'));
 const EXCLUDED = ['Future', 'CAP', 'LGPE', 'Pokestar'];
 const STATS = {hp: 'hp', atk: 'at', def: 'df', spa: 'sa', spd: 'sd', spe: 'sp'};
@@ -23,7 +26,16 @@ const FLAGS = {
 	sound: 'isSound', pulse: 'isPulse', slicing: 'isSlicing', wind: 'isWind',
 };
 const STUBS = {
-	'fs': `module.exports = {readdirSync: () => ${JSON.stringify(fs.readdirSync(path.join(psDist, 'data/mods')))}, existsSync: () => false};`,
+	'fs': `const files = require('sim-layers');
+module.exports = {files, readdirSync: () => ${JSON.stringify(fs.readdirSync(path.join(psDist, 'data/mods')))}, existsSync: () => false,
+	readFileSync: file => { if (Object.prototype.hasOwnProperty.call(files, file)) return files[file]; const error = new Error('ENOENT'); error.code = 'ENOENT'; throw error; }};`,
+	'vm': `module.exports = {
+	runInThisContext: src => (0, eval)(src),
+	compileFunction: (code, params, options) => {
+		const scope = Object.assign({}, ...(options && options.contextExtensions || []));
+		return new Function(...Object.keys(scope), 'return function (' + (params || []).join(', ') + ') {\\n' + code + '\\n};')(...Object.values(scope));
+	},
+};`,
 	'path': `function resolve(...parts) { let out = []; for (const part of parts) { if (part.startsWith('/')) out = []; for (const segment of part.split('/')) { if (segment === '..') out.pop(); else if (segment && segment !== '.') out.push(segment); } } return '/' + out.join('/'); }
 module.exports = {resolve, join: resolve, dirname: file => resolve(file, '..'), basename: file => file.split('/').pop(), sep: '/'};`,
 	'node:util': `module.exports = {isDeepStrictEqual: (a, b) => JSON.stringify(a) === JSON.stringify(b)};`,
@@ -44,10 +56,20 @@ const standardConditions = new Set([
 ].map(id => handlers(Dex.conditions.get(id))));
 
 fs.mkdirSync(outDir, {recursive: true});
-const formats = Dex.formats.all().filter(format => format.effectType === 'Format' && !format.team);
+const dexes = {};
+const formats = dexDir ? JSON.parse(fs.readFileSync(path.join(dexDir, 'dexes.json'), 'utf8')).flatMap(entry => {
+	const own = JSON.parse(fs.readFileSync(path.join(dexDir, 'dex-data', `${entry.hash}.json`), 'utf8')).mod;
+	return entry.formats.map(data => {
+		const id = data.mod || own;
+		dexes[id] = {hash: entry.hash, ...(data.mod ? {engine: data.mod} : {})};
+		return Object.assign(buildFormat(buildDex(dexes[id]), data), {dex: id, section: entry.name});
+	}).filter(format => Dex.formats.getRuleTable(format).maxTeamSize <= 6);
+}) : Dex.formats.all().filter(format => format.effectType === 'Format' && !format.team);
+const shared = dexDir && art(...new Set(Object.values(dexes).map(entry => entry.hash)));
 const mods = {};
 for (const format of formats) {
-	const mod = mods[format.mod] || (mods[format.mod] = {id: format.mod, formats: 0, sections: {}, rules: {}});
+	const id = format.dex || format.mod;
+	const mod = mods[id] || (mods[id] = {id, formats: 0, sections: {}, rules: {}});
 	const section = format.section.split(':')[0].replace(/ Formats$/, '');
 	mod.formats++;
 	mod.sections[section] = (mod.sections[section] || 0) + 1;
@@ -58,10 +80,14 @@ for (const format of formats) {
 const modList = Object.values(mods).map(mod => ({
 	id: mod.id,
 	section: Object.keys(mod.sections).sort((a, b) => mod.sections[b] - mod.sections[a])[0],
-	fusion: !!mod.rules.infinitefusionmod,
+	fusion: !!(mod.rules.infinitefusionmod || mod.rules.fusionsmod),
 	ability2: !!mod.rules.doubleabilitymod,
-	ruleset: Object.keys(mod.rules).filter(id => mod.rules[id] * 2 > mod.formats || id === 'infinitefusionmod' || id === 'doubleabilitymod')
-		.map(id => Dex.formats.get(id).name),
+	...(dexes[mod.id] ? {dex: dexes[mod.id]} : {}),
+	ruleset: [...new Set([
+		...dexes[mod.id] ? buildDex(dexes[mod.id]).data.Scripts.engineRules || [] : [],
+		...Object.keys(mod.rules).filter(id => mod.rules[id] * 2 > mod.formats || ['infinitefusionmod', 'fusionsmod', 'doubleabilitymod'].includes(id))
+			.map(id => Dex.formats.get(id).name),
+	])],
 }));
 
 async function loadClient() {
@@ -75,10 +101,32 @@ async function loadClient() {
 	return context;
 }
 
+function art(...hashes) {
+	const sprites = {Pokedex: {}, Items: {}};
+	const images = {};
+	for (const current of hashes) {
+		const layer = JSON.parse(fs.readFileSync(path.join(dexDir, 'dex-data', `${current}.json`), 'utf8'));
+		for (const table in sprites) sprites[table] = {...layer.sprites?.[table], ...sprites[table]};
+		Object.assign(images, layer.images);
+		for (const parent of layer.parents || (layer.parent ? [layer.parent] : [])) {
+			if (!hashes.includes(parent)) hashes.push(parent);
+		}
+	}
+	return (table, id, width, height) => {
+		const entry = sprites[table][id];
+		const image = images[entry?.icon || entry?.item];
+		if (!image) return null;
+		const scale = image.width <= width && image.height <= height ? 1 : Math.min(width / image.width, height / image.height);
+		return `background:transparent url(https://${clientHost}/sprites/custom/${image.file}) no-repeat center / ` +
+			`${Math.round(image.width * scale)}px ${Math.round(image.height * scale)}px` + (image.pixelated ? ';image-rendering:pixelated' : '');
+	};
+}
+
 function dump(mod, client) {
-	const dex = Dex.mod(mod);
+	const dex = dexes[mod] ? buildDex(dexes[mod]) : Dex.mod(mod);
+	const icon = dexes[mod] ? art(dexes[mod].hash) : () => null;
 	const excluded = EXCLUDED.filter(tag => tag !== 'CAP' ||
-		!formats.some(format => format.mod === mod && Dex.formats.getRuleTable(format).has('+tag:cap')));
+		!formats.some(format => (format.dex || format.mod) === mod && Dex.formats.getRuleTable(format).has('+tag:cap')));
 	const species = {};
 	const formes = {};
 	for (const specie of dex.species.all()) {
@@ -99,7 +147,8 @@ function dump(mod, client) {
 		const otherFormes = [...new Set([...specie.otherFormes || [], ...formes[specie.name] || []])]
 			.filter(forme => !excluded.includes(dex.species.get(forme).isNonstandard));
 		if (otherFormes.length) data.otherFormes = otherFormes;
-		data.icon = client.Dex.getPokemonIcon(specie.name);
+		data.icon = icon('Pokedex', specie.id, 40, 30) || icon('Pokedex', toID(specie.baseSpecies), 40, 30) ||
+			!client.BattlePokedex[specie.id] && shared && shared('Pokedex', specie.id, 40, 30) || client.Dex.getPokemonIcon(specie.name);
 		species[specie.name] = data;
 	}
 	const moves = {'(No Move)': {bp: 0, category: 'Status', type: 'Normal'}};
@@ -133,7 +182,8 @@ function dump(mod, client) {
 		if (item.isGem) data.isGem = true;
 		if (typeBoost) data.typeBoost = typeBoost[1];
 		if (typeResist) data.typeResist = typeResist[1];
-		data.icon = client.Dex.getItemIcon(client.Dex.items.get(item.name));
+		data.icon = icon('Items', item.id, 24, 24) ||
+			!client.BattleItems[item.id] && shared && shared('Items', item.id, 24, 24) || client.Dex.getItemIcon(client.Dex.items.get(item.name));
 		items[item.name] = data;
 	}
 	const abilities = dex.abilities.all()
@@ -171,10 +221,10 @@ function dump(mod, client) {
 	}
 	const legal = new Set();
 	const names = Object.keys(species);
-	for (const format of formats.filter(entry => entry.mod === mod)) {
+	for (const format of formats.filter(entry => (entry.dex || entry.mod) === mod)) {
 		const ruleTable = Dex.formats.getRuleTable(format);
 		if (ruleTable.maxTeamSize > 6 || ruleTable.has('littlecup')) continue;
-		const validator = TeamValidator.get(format.id);
+		const validator = TeamValidator.get(format);
 		for (const [i, name] of names.entries()) {
 			const specie = dex.species.get(name);
 			const set = {name, species: name, item: '', ability: '', moves: [], nature: '', gender: '', evs: {}, ivs: {}, level: 100};
@@ -208,7 +258,21 @@ function bundle(mod, client) {
 	for (const file of fs.readdirSync(path.join(psDist, 'data'))) {
 		if (file.endsWith('.js') && file !== 'pokemongo.js') files[`/data/${file.slice(0, -3)}`] = path.join(psDist, 'data', file);
 	}
-	const included = [mod];
+	const layers = {};
+	const included = dexes[mod] ? [] : [mod];
+	const hashes = dexes[mod] ? [dexes[mod].hash] : [];
+	for (const name of fs.readdirSync(path.join(psDist, 'data/mods'))) {
+		if (dexes[mod]?.engine?.startsWith(name)) included.push(name);
+	}
+	for (const hash of hashes) {
+		const {sprites, images, ...data} = JSON.parse(fs.readFileSync(path.join(dexDir, 'dex-data', `${hash}.json`), 'utf8'));
+		if (data.Learnsets) data.Learnsets = Object.fromEntries(Object.keys(data.Learnsets).map(id => [id, {}]));
+		layers[`dex-data/${hash}.json`] = JSON.stringify(data);
+		if (data.mod && fs.existsSync(path.join(psDist, 'data/mods', data.mod)) && !included.includes(data.mod)) included.push(data.mod);
+		for (const parent of data.parents || (data.parent ? [data.parent] : [])) {
+			if (!hashes.includes(parent)) hashes.push(parent);
+		}
+	}
 	for (const current of included) {
 		const dir = path.join(psDist, 'data/mods', current);
 		const dependencies = fs.existsSync(path.join(dir, 'mods.json')) ?
@@ -216,15 +280,18 @@ function bundle(mod, client) {
 		for (const file of fs.readdirSync(dir)) {
 			if (!file.endsWith('.js') || file === 'pokemongo.js') continue;
 			files[`/data/mods/${current}/${file.slice(0, -3)}`] = path.join(dir, file);
-			for (const match of fs.readFileSync(path.join(dir, file), 'utf8').matchAll(/require\("\.\.\/([a-z0-9]+)\/|^ {2}inherit: "([a-z0-9]+)"/gm)) {
-				if (fs.existsSync(path.join(psDist, 'data/mods', match[1] || match[2]))) dependencies.push(match[1] || match[2]);
+			for (const match of fs.readFileSync(path.join(dir, file), 'utf8').matchAll(/require\("\.\.\/([a-z0-9]+)\/|^ {2}inherit: "([a-z0-9]+)"|"(gen[0-9][a-z0-9]*)"/gm)) {
+				const dependency = match[1] || match[2] || match[3];
+				if (fs.existsSync(path.join(psDist, 'data/mods', dependency))) dependencies.push(dependency);
 			}
 		}
 		for (const dependency of dependencies) {
 			if (!included.includes(dependency)) included.push(dependency);
 		}
 	}
-	files['/config/alt-formats'] = path.join(psDist, 'config/alt-formats.js');
+	for (const name of ['alt-formats', 'formats']) {
+		if (fs.existsSync(path.join(psDist, `config/${name}.js`))) files[`/config/${name}`] = path.join(psDist, `config/${name}.js`);
+	}
 	const format = `module.exports = ${JSON.stringify(modList.find(entry => entry.id === mod))};`;
 	const guesser = `const {Dex, toID} = require('pokemon-showdown/sim/dex');
 const BattleNatures = ${vm.runInContext('JSON.stringify(BattleNatures)', client)};
@@ -242,7 +309,7 @@ module.exports = BattleStatGuesser;`;
 		minify: true,
 		platform: 'browser',
 		format: 'iife',
-		define: {__dirname: '"/sim"'},
+		define: {__dirname: '"/sim"', global: 'globalThis'},
 		logLevel: 'error',
 		plugins: [{
 			name: 'sim',
@@ -250,9 +317,13 @@ module.exports = BattleStatGuesser;`;
 				build.onResolve({filter: /^sim-modules$/}, () => ({path: 'modules', namespace: 'sim'}));
 				build.onResolve({filter: /^sim-guesser$/}, () => ({path: 'guesser', namespace: 'sim'}));
 				build.onResolve({filter: /^sim-format$/}, () => ({path: 'format', namespace: 'sim'}));
+				build.onResolve({filter: /^sim-layers$/}, () => ({path: 'layers', namespace: 'sim'}));
 				build.onResolve({filter: /^sim-learnsets:/}, args => ({path: args.path.slice(14), namespace: 'sim-learnsets'}));
-				build.onResolve({filter: /^pokemon-showdown\//}, args => ({path: path.join(psDist, args.path.slice(17)) + '.js'}));
-				build.onResolve({filter: /^(fs|path|node:util|node:crypto)$/}, args => ({path: args.path, namespace: 'sim'}));
+				build.onResolve({filter: /^pokemon-showdown\//}, args => {
+					const file = path.join(psDist, args.path.slice(17)) + '.js';
+					return fs.existsSync(file) ? {path: file} : {path: 'missing', namespace: 'sim'};
+				});
+				build.onResolve({filter: /^(fs|path|vm|node:util|node:crypto)$/}, args => ({path: args.path, namespace: 'sim'}));
 				build.onResolve({filter: /^(\.\.\/)+lib$/}, () => ({path: 'lib', namespace: 'sim'}));
 				build.onResolve({filter: /random-teams$|random-battles\/.*\/teams$/}, () => ({path: 'empty', namespace: 'sim'}));
 				build.onResolve({filter: /^\/sim\//}, args => {
@@ -261,7 +332,8 @@ module.exports = BattleStatGuesser;`;
 				});
 				build.onLoad({filter: /.*/, namespace: 'sim'}, args => ({
 					contents: args.path === 'modules' ? `module.exports = {\n${table.join('\n')}\n};` :
-						args.path === 'guesser' ? guesser : args.path === 'format' ? format : STUBS[args.path] || STUBS.empty,
+						args.path === 'guesser' ? guesser : args.path === 'format' ? format :
+						args.path === 'layers' ? `module.exports = ${JSON.stringify(layers)};` : STUBS[args.path] || STUBS.empty,
 					resolveDir: psDist,
 				}));
 				build.onLoad({filter: /.*/, namespace: 'sim-learnsets'}, args => ({

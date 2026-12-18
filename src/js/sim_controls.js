@@ -2,7 +2,7 @@
 var SIM_PARAMS = new URLSearchParams(window.location.search);
 var SIM_CLIENT = SIM_PARAMS.get('client') || window.location.hostname.replace(/^calc\./, 'play.');
 var SIM_DOMAIN = SIM_CLIENT.replace(/^play\./, '');
-var SIM_LOGO = '//home.' + SIM_DOMAIN + '/images/pokemonshowdownbeta';
+var SIM_LOGO = '//' + SIM_CLIENT + '/pokemonshowdownbeta';
 var SIM_NAV = [
 	'//' + SIM_DOMAIN + '/', '//dex.pokemonshowdown.com/', '//replay.' + SIM_DOMAIN + '/',
 	'https://pokeathlon.wiki.gg/', 'https://discord.gg/AY9UmkTKuh', '//' + SIM_CLIENT + '/'
@@ -179,6 +179,10 @@ function installSimData(mod, data) {
 	$.each(data.legal, function (i, index) {
 		simLegal[names[index]] = true;
 	});
+	var speciesOptions = "<option value=\"\">(none)</option>" + getSelectOptions(names.filter(function (name) {
+		return !simLegal || simLegal[name];
+	}), true);
+	$(".poke-info").toggleClass("sim-fusable", mod.fusion).find("select.fusion").html(speciesOptions).select2("val", "");
 	$("#gen" + data.gen).prop("checked", true).change();
 	if (simChampions) {
 		GENERATION = generation;
@@ -194,10 +198,6 @@ function installSimData(mod, data) {
 		$("select.item").html("<option value=\"\">(none)</option>" + getSelectOptions(items, true));
 		$(".set-selector").val(getFirstValidSetOption().id).change();
 	}
-	var speciesOptions = "<option value=\"\">(none)</option>" + getSelectOptions(names.filter(function (name) {
-		return !simLegal || simLegal[name];
-	}), true);
-	$(".poke-info").toggleClass("sim-fusable", mod.fusion).find("select.fusion").html(speciesOptions).select2("val", "");
 	var abilityOptions = "<option value=\"\">(none)</option>" + getSelectOptions(data.abilities.slice(), true);
 	$(".sim-ability2").toggle(mod.ability2).find("select").html(abilityOptions).val("").change();
 	simManualWeather = false;

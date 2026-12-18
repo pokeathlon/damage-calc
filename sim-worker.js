@@ -17,7 +17,8 @@ globalThis.require.resolve = function (id) {
 const {Battle} = require('pokemon-showdown/sim/battle');
 const {Dex, toID} = require('pokemon-showdown/sim/dex');
 const {Format} = require('pokemon-showdown/sim/dex-formats');
-const {id: mod, ruleset} = require('sim-format');
+const {id, ruleset, dex} = require('sim-format');
+const mod = dex ? require('pokemon-showdown/sim/dex-custom').buildDex(dex).currentMod : id;
 const BattleStatGuesser = require('sim-guesser');
 
 const ROLLS = [85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100];
@@ -29,8 +30,8 @@ const WEATHERS = {
 const STATUSES = {brn: 'burn', psn: 'poison', tox: 'poison'};
 const SCREENS = {reflect: 'Physical', lightscreen: 'Special', auroraveil: null};
 const FORMATS = {
-	singles: new Format({name: `${mod} singles`, mod, gameType: 'singles', ruleset, effectType: 'Format'}),
-	doubles: new Format({name: `${mod} doubles`, mod, gameType: 'doubles', ruleset, effectType: 'Format'}),
+	singles: new Format({name: `${id} singles`, mod, gameType: 'singles', ruleset, effectType: 'Format'}),
+	doubles: new Format({name: `${id} doubles`, mod, gameType: 'doubles', ruleset, effectType: 'Format'}),
 };
 const ROLES = {
 	'Fast Physical Sweeper': ['Physical'],
@@ -640,7 +641,7 @@ function getPresets(request, format) {
 		const nature = dex.natures.all().find(entry => entry.plus === guess.plusStat && entry.minus === guess.minusStat);
 		const evs = {};
 		for (const stat of dex.stats.ids()) {
-			if (guess[stat]) evs[stat] = mod.startsWith('champions') ? (guess[stat] === 4 ? 1 : Math.ceil(guess[stat] / 8)) : guess[stat];
+			if (guess[stat]) evs[stat] = id.startsWith('champions') ? (guess[stat] === 4 ? 1 : Math.ceil(guess[stat] / 8)) : guess[stat];
 		}
 		const label = Object.keys(evs).map(stat => `${evs[stat]} ${dex.stats.shortNames[stat]}`).join(' / ') +
 			(nature ? ` (+${dex.stats.shortNames[nature.plus]}, -${dex.stats.shortNames[nature.minus]})` : '');
