@@ -267,7 +267,7 @@ function bundle(mod, client) {
 	for (const hash of hashes) {
 		const {sprites, images, ...data} = JSON.parse(fs.readFileSync(path.join(dexDir, 'dex-data', `${hash}.json`), 'utf8'));
 		if (data.Learnsets) data.Learnsets = Object.fromEntries(Object.keys(data.Learnsets).map(id => [id, {}]));
-		layers[`dex-data/${hash}.json`] = JSON.stringify(data);
+		layers[`dexes/built/data/${hash}.json`] = JSON.stringify(data);
 		if (data.mod && fs.existsSync(path.join(psDist, 'data/mods', data.mod)) && !included.includes(data.mod)) included.push(data.mod);
 		for (const parent of data.parents || (data.parent ? [data.parent] : [])) {
 			if (!hashes.includes(parent)) hashes.push(parent);
