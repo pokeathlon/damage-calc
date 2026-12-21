@@ -4,6 +4,7 @@
 const path = require('path');
 const fs = require('fs');
 const vm = require('vm');
+const zlib = require('zlib');
 const crypto = require('crypto');
 
 const psDir = path.resolve(process.argv[2] || '../pokemon-showdown');
@@ -17,6 +18,7 @@ const dexDir = process.argv[4] && path.resolve(process.argv[4]);
 const esbuild = require(path.resolve(psDir, 'node_modules/esbuild'));
 const {Dex, toID} = require(path.resolve(psDir, 'dist/sim/dex'));
 if (dexDir) global.Config = {dexdatapath: path.join(dexDir, 'dex-data')};
+const dexData = hash => JSON.parse(zlib.brotliDecompressSync(fs.readFileSync(path.join(dexDir, 'dex-data', `${hash}.json.br`))).toString());
 const {buildDex, buildFormat} = dexDir ? require(path.resolve(psDir, 'dist/sim/dex-custom')) : {};
 const {TeamValidator} = require(path.resolve(psDir, 'dist/sim/team-validator'));
 const EXCLUDED = ['Future', 'CAP', 'LGPE', 'Pokestar'];
@@ -36,6 +38,7 @@ module.exports = {files, readdirSync: () => ${JSON.stringify(fs.readdirSync(path
 		return new Function(...Object.keys(scope), 'return function (' + (params || []).join(', ') + ') {\\n' + code + '\\n};')(...Object.values(scope));
 	},
 };`,
+	'zlib': `module.exports = {brotliDecompressSync: text => text};`,
 	'path': `function resolve(...parts) { let out = []; for (const part of parts) { if (part.startsWith('/')) out = []; for (const segment of part.split('/')) { if (segment === '..') out.pop(); else if (segment && segment !== '.') out.push(segment); } } return '/' + out.join('/'); }
 module.exports = {resolve, join: resolve, dirname: file => resolve(file, '..'), basename: file => file.split('/').pop(), sep: '/'};`,
 	'node:util': `module.exports = {isDeepStrictEqual: (a, b) => JSON.stringify(a) === JSON.stringify(b)};`,
@@ -58,7 +61,7 @@ const standardConditions = new Set([
 fs.mkdirSync(outDir, {recursive: true});
 const dexes = {};
 const formats = dexDir ? JSON.parse(fs.readFileSync(path.join(dexDir, 'dexes.json'), 'utf8')).flatMap(entry => {
-	const own = JSON.parse(fs.readFileSync(path.join(dexDir, 'dex-data', `${entry.hash}.json`), 'utf8')).mod;
+	const own = dexData(entry.hash).mod;
 	return entry.formats.map(data => {
 		const id = data.mod || own;
 		dexes[id] = {hash: entry.hash, ...(data.mod ? {engine: data.mod} : {})};
@@ -105,16 +108,17 @@ function art(...hashes) {
 	const sprites = {Pokedex: {}, Items: {}};
 	const images = {};
 	for (const current of hashes) {
-		const layer = JSON.parse(fs.readFileSync(path.join(dexDir, 'dex-data', `${current}.json`), 'utf8'));
-		for (const table in sprites) sprites[table] = {...layer.sprites?.[table], ...sprites[table]};
+		const layer = dexData(current);
+		sprites.Pokedex = {...layer.sprites, ...sprites.Pokedex};
+		sprites.Items = {...layer.itemSprites, ...sprites.Items};
 		Object.assign(images, layer.images);
-		for (const parent of layer.parents || (layer.parent ? [layer.parent] : [])) {
+		for (const parent of layer.sim.parents || layer.parents || []) {
 			if (!hashes.includes(parent)) hashes.push(parent);
 		}
 	}
 	return (table, id, width, height) => {
 		const entry = sprites[table][id];
-		const image = images[entry?.icon || entry?.item];
+		const image = images[entry?.icon || entry];
 		if (!image) return null;
 		const scale = image.width <= width && image.height <= height ? 1 : Math.min(width / image.width, height / image.height);
 		return `background:transparent url(https://${clientHost}/sprites/custom/${image.file}) no-repeat center / ` +
@@ -265,11 +269,12 @@ function bundle(mod, client) {
 		if (dexes[mod]?.engine?.startsWith(name)) included.push(name);
 	}
 	for (const hash of hashes) {
-		const {sprites, images, ...data} = JSON.parse(fs.readFileSync(path.join(dexDir, 'dex-data', `${hash}.json`), 'utf8'));
+		const {sprites, images, code, sim, Moves, Abilities, Items, ...data} = dexData(hash);
+		Object.assign(data, sim);
 		if (data.Learnsets) data.Learnsets = Object.fromEntries(Object.keys(data.Learnsets).map(id => [id, {}]));
-		layers[`dexes/built/data/${hash}.json`] = JSON.stringify(data);
+		layers[`dexes/built/data/${hash}.json.br`] = JSON.stringify(data);
 		if (data.mod && fs.existsSync(path.join(psDist, 'data/mods', data.mod)) && !included.includes(data.mod)) included.push(data.mod);
-		for (const parent of data.parents || (data.parent ? [data.parent] : [])) {
+		for (const parent of data.parents || []) {
 			if (!hashes.includes(parent)) hashes.push(parent);
 		}
 	}
@@ -323,7 +328,7 @@ module.exports = BattleStatGuesser;`;
 					const file = path.join(psDist, args.path.slice(17)) + '.js';
 					return fs.existsSync(file) ? {path: file} : {path: 'missing', namespace: 'sim'};
 				});
-				build.onResolve({filter: /^(fs|path|vm|node:util|node:crypto)$/}, args => ({path: args.path, namespace: 'sim'}));
+				build.onResolve({filter: /^(fs|path|vm|zlib|node:util|node:crypto)$/}, args => ({path: args.path, namespace: 'sim'}));
 				build.onResolve({filter: /^(\.\.\/)+lib$/}, () => ({path: 'lib', namespace: 'sim'}));
 				build.onResolve({filter: /random-teams$|random-battles\/.*\/teams$/}, () => ({path: 'empty', namespace: 'sim'}));
 				build.onResolve({filter: /^\/sim\//}, args => {
